@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>File Allocation &amp; Bit-Vector Free-Space Simulator</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+    :root {
+      font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    .font-mono-code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .disk-block {
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+    }
+
+    .disk-block.scan-active {
+      transform: scale(1.06);
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.55);
+      border-color: #f59e0b !important;
+      z-index: 10;
+    }
+
+    .disk-block.file-highlight {
+      transform: translateY(-2px);
+      box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.55), 0 8px 16px -6px rgba(99, 102, 241, 0.35);
+      z-index: 10;
+    }
+
+    .bit-cell {
+      transition: background-color 0.2s ease, transform 0.18s ease, color 0.2s ease;
+    }
+
+    .bit-cell.bit-scan {
+      transform: scale(1.15);
+      box-shadow: 0 0 0 2px #f59e0b;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased min-h-screen">
+  <!-- Header -->
+  <header class="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300 font-bold text-sm">
+          FS
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold tracking-tight leading-tight">File Allocation &amp; Bit-Vector Simulator</h1>
+          <p class="text-xs text-slate-400">Contiguous, Linked &amp; Indexed Allocation with Live Free-Space Bitmap</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-slate-400 hidden sm:inline">Demos:</span>
+        <button id="presetClassicBtn" type="button" class="px-2.5 py-1.5 text-xs font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          Starter Disk
+        </button>
+        <button id="presetFragBtn" type="button" class="px-2.5 py-1.5 text-xs font-medium rounded-md bg-amber-600/90 hover:bg-amber-500 text-white transition">
+          Fragmentation Demo
+        </button>
+        <button id="clearDiskBtn" type="button" class="px-2.5 py-1.5 text-xs font-medium rounded-md bg-rose-600/80 hover:bg-rose-500 text-white transition">
+          Clear Disk
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+    <!-- Inline Feedback Banner -->
+    <div id="statusToast" class="hidden rounded-lg border px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3">
+      <span id="statusToastText"></span>
+      <button id="statusToastClose" type="button" class="text-xs underline opacity-80 hover:opacity-100">Dismiss</button>
+    </div>
+
+    <!-- 1. Concept Overview -->
+    <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div class="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold">i</span>
+          <h2 class="text-sm sm:text-base font-semibold text-slate-900">Concept Overview: File Allocation &amp; Bit-Vector Free-Space Management</h2>
+        </div>
+        <button id="toggleIntroBtn" type="button" class="text-xs font-medium text-indigo-600 hover:text-indigo-800">
+          Hide Details
+        </button>
+      </div>
+      <div id="introBody" class="p-5 grid grid-cols-1 md:grid-cols-4 gap-4 text-xs sm:text-sm text-slate-600">
+        <div class="space-y-1">
+          <h3 class="font-semibold text-slate-900 text-xs uppercase tracking-wider">Contiguous</h3>
+          <p class="leading-relaxed">Stores a file in <strong>consecutive disk blocks</strong>. Fast sequential &amp; direct access, but suffers from <em>external fragmentation</em> when free blocks are scattered.</p>
+        </div>
+        <div class="space-y-1">
+          <h3 class="font-semibold text-slate-900 text-xs uppercase tracking-wider">Linked</h3>
+          <p class="leading-relaxed">Each block holds a <strong>pointer to the next block</strong>. Eliminates external fragmentation, but only supports sequential access (following the chain).</p>
+        </div>
+        <div class="space-y-1">
+          <h3 class="font-semibold text-slate-900 text-xs uppercase tracking-wider">Indexed</h3>
+          <p class="leading-relaxed">Uses a dedicated <strong>Index Block</strong> storing pointers to all data blocks of the file. Supports direct access without external fragmentation (overhead: 1 extra block per file).</p>
+        </div>
+        <div class="space-y-1">
+          <h3 class="font-semibold text-slate-900 text-xs uppercase tracking-wider">Bit-Vector (Bitmap)</h3>
+          <p class="leading-relaxed">Each disk block is represented by 1 bit: <code class="font-mono-code bg-emerald-100 text-emerald-800 px-1 rounded font-bold">1</code> = Free, <code class="font-mono-code bg-slate-200 text-slate-800 px-1 rounded font-bold">0</code> = Allocated. Lets the OS find free blocks rapidly.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Method Selector Bar -->
+    <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">Allocation Method:</span>
+        <button id="methodContiguousBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-indigo-600 text-white shadow-sm transition">
+          1. Contiguous
+        </button>
+        <button id="methodLinkedBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+          2. Linked (Pointer Chain)
+        </button>
+        <button id="methodIndexedBtn" type="button" class="px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+          3. Indexed (Index Block)
+        </button>
+      </div>
+      <div class="flex items-center gap-2 text-xs">
+        <label for="diskSizeSelect" class="font-semibold text-slate-600">Disk Size:</label>
+        <select id="diskSizeSelect" class="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="16">16 Blocks</option>
+          <option value="24" selected>24 Blocks</option>
+          <option value="32">32 Blocks</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Main 2-Column Workspace -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <!-- Left Panel: Controls & Directory (4 cols) -->
+      <section class="lg:col-span-4 space-y-5">
+        <!-- Create File Card -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-slate-900 uppercase tracking-wider">Create &amp; Allocate File</h2>
+            <span id="methodBadge" class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700">Contiguous</span>
+          </div>
+
+          <div class="space-y-3">
+            <div>
+              <label for="fileNameInput" class="block text-xs font-semibold text-slate-700 mb-1">File Name</label>
+              <input id="fileNameInput" type="text" value="app.js" maxlength="16" placeholder="e.g. notes.txt" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-code text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label for="fileSizeInput" class="text-xs font-semibold text-slate-700">Data Size (Blocks)</label>
+                <span id="extraBlockHint" class="text-[11px] text-slate-500">Needs 4 contiguous blocks</span>
+              </div>
+              <input id="fileSizeInput" type="number" min="1" max="16" value="4" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-code text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button id="animateAllocateBtn" type="button" class="px-3 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition">
+                &#9654; Step-by-Step
+              </button>
+              <button id="instantAllocateBtn" type="button" class="px-3 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold shadow-sm transition">
+                Instant Allocate
+              </button>
+            </div>
+          </div>
+
+          <!-- Access Simulator -->
+          <div class="pt-4 border-t border-slate-100 space-y-2.5">
+            <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider">Test Block Access (Read)</h3>
+            <div class="flex gap-2">
+              <select id="accessFileSelect" class="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-code text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+              <input id="accessOffsetInput" type="number" min="0" max="15" value="2" title="Logical block offset (0-indexed)" class="w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono-code text-slate-800" />
+              <button id="simulateAccessBtn" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+                Read
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-500">Enter a 0-based logical block index to watch how many disk reads are needed in the active method.</p>
+          </div>
+        </div>
+
+        <!-- Directory Table Card -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <h2 class="text-xs font-bold text-slate-900 uppercase tracking-wider">File Directory Table</h2>
+            <span id="fileCountBadge" class="text-[11px] font-mono-code font-semibold text-slate-500">0 files</span>
+          </div>
+          <div id="directoryList" class="divide-y divide-slate-100 max-h-80 overflow-y-auto"></div>
+        </div>
+      </section>
+
+      <!-- Right Panel: KPIs, Bit-Vector, Disk Grid & Log (8 cols) -->
+      <section class="lg:col-span-8 space-y-5">
+        <!-- KPI Row -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Total Blocks</p>
+            <p id="kpiTotalBlocks" class="text-xl font-bold text-slate-900 mt-1">24</p>
+            <p class="text-xs text-slate-500 mt-0.5">Disk capacity</p>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Used Blocks</p>
+            <p id="kpiUsedBlocks" class="text-xl font-bold text-indigo-600 mt-1">0</p>
+            <p id="kpiUtilPct" class="text-xs text-slate-500 mt-0.5">0% utilized</p>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Free Blocks (1s)</p>
+            <p id="kpiFreeBlocks" class="text-xl font-bold text-emerald-600 mt-1">24</p>
+            <p id="kpiMaxContig" class="text-xs text-slate-500 mt-0.5">Max contiguous: 24</p>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Index Overhead</p>
+            <p id="kpiIndexBlocks" class="text-xl font-bold text-amber-600 mt-1">0</p>
+            <p class="text-xs text-slate-500 mt-0.5">Metadata blocks</p>
+          </div>
+        </div>
+
+        <!-- Live Step Explanation Banner -->
+        <div id="liveBanner" class="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2">
+              <span id="liveBadge" class="px-2 py-0.5 rounded-full text-xs font-bold bg-indigo-600 text-white">Ready</span>
+              <h3 id="liveTitle" class="text-sm font-bold text-slate-900">Disk initialized with sample files</h3>
+            </div>
+            <p id="liveDesc" class="text-xs sm:text-sm text-slate-700 leading-relaxed">
+              Click any file in the Directory to highlight its blocks, delete a file to create free holes, or allocate a new file step-by-step.
+            </p>
+          </div>
+        </div>
+
+        <!-- Bit-Vector Free-Space Map -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900 uppercase tracking-wider">Bit-Vector Free-Space Map</h2>
+              <p class="text-xs text-slate-500">OS scans this bitmap from index 0 to locate free blocks (<code class="font-mono-code font-bold text-emerald-700">1</code> = Free, <code class="font-mono-code font-bold text-slate-700">0</code> = Allocated).</p>
+            </div>
+            <div class="text-xs font-mono-code bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-md text-slate-700">
+              Bitmap: <span id="bitmapString" class="font-bold tracking-wider"></span>
+            </div>
+          </div>
+          <div id="bitVectorGrid" class="grid grid-cols-8 sm:grid-cols-12 gap-1.5"></div>
+        </div>
+
+        <!-- Visual Disk Blocks Grid -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-bold text-slate-900 uppercase tracking-wider">Disk Storage Blocks</h2>
+            <div class="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600">
+              <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded bg-slate-100 border border-slate-300"></span> Free</span>
+              <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded bg-indigo-600"></span> Data Block</span>
+              <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded bg-amber-500"></span> Index Block</span>
+              <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded border-2 border-amber-500 bg-amber-100"></span> Scanning / Reading</span>
+            </div>
+          </div>
+          <div id="diskBlocksGrid" class="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-2.5"></div>
+        </div>
+
+        <!-- Step-by-Step Execution Log -->
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <h2 class="text-xs font-bold text-slate-900 uppercase tracking-wider">Step-by-Step Execution Log</h2>
+            <button id="clearLogBtn" type="button" class="text-xs font-medium text-slate-500 hover:text-slate-800">Clear Log</button>
+          </div>
+          <div id="executionLog" class="p-4 max-h-56 overflow-y-auto space-y-2 text-xs font-mono-code"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const FILE_PALETTE = [
+        { bg: '#4f46e5', light: '#eef2ff', border: '#6366f1', text: '#ffffff', chip: 'bg-indigo-600' },
+        { bg: '#059669', light: '#ecfdf5', border: '#10b981', text: '#ffffff', chip: 'bg-emerald-600' },
+        { bg: '#7c3aed', light: '#f5f3ff', border: '#8b5cf6', text: '#ffffff', chip: 'bg-violet-600' },
+        { bg: '#0284c7', light: '#f0f9ff', border: '#0ea5e9', text: '#ffffff', chip: 'bg-sky-600' },
+        { bg: '#e11d48', light: '#fff1f2', border: '#f43f5e', text: '#ffffff', chip: 'bg-rose-600' },
+        { bg: '#0d9488', light: '#f0fdfa', border: '#14b8a6', text: '#ffffff', chip: 'bg-teal-600' },
+        { bg: '#c026d3', light: '#fdf4ff', border: '#d946ef', text: '#ffffff', chip: 'bg-fuchsia-600' },
+        { bg: '#ea580c', light: '#fff7ed', border: '#f97316', text: '#ffffff', chip: 'bg-orange-600' }
+      ];
+
+      const state = {
+        diskSize: 24,
+        method: 'contiguous', // 'contiguous' | 'linked' | 'indexed'
+        blocks: [], // { index, fileId, fileName, isIndex, nextBlock, indexEntries, colorIdx }
+        files: [],  // { id, name, size, method, blocks, indexBlock, colorIdx }
+        nextFileId: 1,
+        nextColorIdx: 0,
+        highlightedFileId: null,
+        scanningBlockIdx: null,
+        animTimer: null,
+        isAnimating: false,
+        logs: [],
+        introVisible: true
+      };
+
+      const el = {
+        statusToast: document.getElementById('statusToast'),
+        statusToastText: document.getElementById('statusToastText'),
+        statusToastClose: document.getElementById('statusToastClose'),
+        toggleIntroBtn: document.getElementById('toggleIntroBtn'),
+        introBody: document.getElementById('introBody'),
+        presetClassicBtn: document.getElementById('presetClassicBtn'),
+        presetFragBtn: document.getElementById('presetFragBtn'),
+        clearDiskBtn: document.getElementById('clearDiskBtn'),
+        methodContiguousBtn: document.getElementById('methodContiguousBtn'),
+        methodLinkedBtn: document.getElementById('methodLinkedBtn'),
+        methodIndexedBtn: document.getElementById('methodIndexedBtn'),
+        methodBadge: document.getElementById('methodBadge'),
+        diskSizeSelect: document.getElementById('diskSizeSelect'),
+        fileNameInput: document.getElementById('fileNameInput'),
+        fileSizeInput: document.getElementById('fileSizeInput'),
+        extraBlockHint: document.getElementById('extraBlockHint'),
+        animateAllocateBtn: document.getElementById('animateAllocateBtn'),
+        instantAllocateBtn: document.getElementById('instantAllocateBtn'),
+        accessFileSelect: document.getElementById('accessFileSelect'),
+        accessOffsetInput: document.getElementById('accessOffsetInput'),
+        simulateAccessBtn: document.getElementById('simulateAccessBtn'),
+        fileCountBadge: document.getElementById('fileCountBadge'),
+        directoryList: document.getElementById('directoryList'),
+        kpiTotalBlocks: document.getElementById('kpiTotalBlocks'),
+        kpiUsedBlocks: document.getElementById('kpiUsedBlocks'),
+        kpiUtilPct: document.getElementById('kpiUtilPct'),
+        kpiFreeBlocks: document.getElementById('kpiFreeBlocks'),
+        kpiMaxContig: document.getElementById('kpiMaxContig'),
+        kpiIndexBlocks: document.getElementById('kpiIndexBlocks'),
+        liveBanner: document.getElementById('liveBanner'),
+        liveBadge: document.getElementById('liveBadge'),
+        liveTitle: document.getElementById('liveTitle'),
+        liveDesc: document.getElementById('liveDesc'),
+        bitmapString: document.getElementById('bitmapString'),
+        bitVectorGrid: document.getElementById('bitVectorGrid'),
+        diskBlocksGrid: document.getElementById('diskBlocksGrid'),
+        executionLog: document.getElementById('executionLog'),
+        clearLogBtn: document.getElementById('clearLogBtn')
+      };
+
+      function showToast(msg, type) {
+        el.statusToastText.textContent = msg;
+        el.statusToast.className = 'rounded-lg border px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3 ' +
+          (type === 'error'
+            ? 'bg-rose-50 border-rose-200 text-rose-800'
+            : type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-indigo-50 border-indigo-200 text-indigo-800');
+        el.statusToast.classList.remove('hidden');
+      }
+
+      function hideToast() {
+        el.statusToast.classList.add('hidden');
+      }
+
+      function setBanner(badge, title, desc, tone) {
+        const styles = {
+          info: ['bg-indigo-50 border-indigo-200', 'bg-indigo-600'],
+          scan: ['bg-amber-50 border-amber-200', 'bg-amber-600'],
+          success: ['bg-emerald-50 border-emerald-200', 'bg-emerald-600'],
+          error: ['bg-rose-50 border-rose-200', 'bg-rose-600']
+        };
+        const pair = styles[tone] || styles.info;
+        el.liveBanner.className = 'rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ' + pair[0];
+        el.liveBadge.className = 'px-2 py-0.5 rounded-full text-xs font-bold text-white ' + pair[1];
+        el.liveBadge.textContent = badge;
+        el.liveTitle.textContent = title;
+        el.liveDesc.textContent = desc;
+      }
+
+      function addLog(text, tone) {
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        state.logs.unshift({ time: time, text: text, tone: tone || 'info' });
+        if (state.logs.length > 40) state.logs.pop();
+        renderLogs();
+      }
+
+      function stopAnimation() {
+        if (state.animTimer) {
+          clearInterval(state.animTimer);
+          state.animTimer = null;
+        }
+        state.isAnimating = false;
+        state.scanningBlockIdx = null;
+      }
+
+      function initEmptyDisk(size) {
+        stopAnimation();
+        state.diskSize = size;
+        state.blocks = [];
+        for (let i = 0; i < size; i++) {
+          state.blocks.push({
+            index: i,
+            fileId: null,
+            fileName: null,
+            isIndex: false,
+            nextBlock: null,
+            indexEntries: null,
+            colorIdx: 0
+          });
+        }
+        state.files = [];
+        state.nextFileId = 1;
+        state.nextColorIdx = 0;
+        state.highlightedFileId = null;
+      }
+
+      function getBitVector() {
+        return state.blocks.map(function (b) { return b.fileId === null ? 1 : 0; });
+      }
+
+      function getMaxContiguousFree() {
+        let best = 0;
+        let curr = 0;
+        state.blocks.forEach(function (b) {
+          if (b.fileId === null) {
+            curr++;
+            if (curr > best) best = curr;
+          } else {
+            curr = 0;
+          }
+        });
+        return best;
+      }
+
+      function findAllocationPlan(size, method) {
+        const freeIndices = [];
+        state.blocks.forEach(function (b) {
+          if (b.fileId === null) freeIndices.push(b.index);
+        });
+
+        if (method === 'contiguous') {
+          let runStart = -1;
+          let runLen = 0;
+          const scanTrace = [];
+          for (let i = 0; i < state.blocks.length; i++) {
+            scanTrace.push(i);
+            if (state.blocks[i].fileId === null) {
+              if (runStart === -1) runStart = i;
+              runLen++;
+              if (runLen === size) {
+                const chosen = [];
+                for (let k = runStart; k < runStart + size; k++) chosen.push(k);
+                return { ok: true, dataBlocks: chosen, indexBlock: null, scanTrace: scanTrace };
+              }
+            } else {
+              runStart = -1;
+              runLen = 0;
+            }
+          }
+          const totalFree = freeIndices.length;
+          const reason = totalFree >= size
+            ? 'External Fragmentation! ' + totalFree + ' free blocks exist in the bit-vector, but largest contiguous run is only ' + getMaxContiguousFree() + ' blocks.'
+            : 'Insufficient free space (' + totalFree + ' free blocks available, need ' + size + ').';
+          return { ok: false, reason: reason, scanTrace: scanTrace };
+        }
+
+        if (method === 'linked') {
+          const scanTrace = [];
+          const chosen = [];
+          for (let i = 0; i < state.blocks.length && chosen.length < size; i++) {
+            scanTrace.push(i);
+            if (state.blocks[i].fileId === null) chosen.push(i);
+          }
+          if (chosen.length === size) {
+            return { ok: true, dataBlocks: chosen, indexBlock: null, scanTrace: scanTrace };
+          }
+          return { ok: false, reason: 'Only ' + freeIndices.length + ' free blocks available, need ' + size + '.', scanTrace: scanTrace };
+        }
+
+        // Indexed: needs 1 index block + size data blocks
+        const needed = size + 1;
+        const scanTrace = [];
+        const chosen = [];
+        for (let i = 0; i < state.blocks.length && chosen.length < needed; i++) {
+          scanTrace.push(i);
+          if (state.blocks[i].fileId === null) chosen.push(i);
+        }
+        if (chosen.length === needed) {
+          return { ok: true, indexBlock: chosen[0], dataBlocks: chosen.slice(1), scanTrace: scanTrace };
+        }
+        return { ok: false, reason: 'Indexed allocation needs ' + needed + ' blocks (1 index + ' + size + ' data), but only ' + freeIndices.length + ' free.', scanTrace: scanTrace };
+      }
+
+      function commitAllocation(name, size, method, plan) {
+        const fileId = state.nextFileId++;
+        const colorIdx = state.nextColorIdx % FILE_PALETTE.length;
+        state.nextColorIdx++;
+
+        if (method === 'contiguous') {
+          plan.dataBlocks.forEach(function (blkIdx) {
+            state.blocks[blkIdx] = {
+              index: blkIdx,
+              fileId: fileId,
+              fileName: name,
+              isIndex: false,
+              nextBlock: null,
+              indexEntries: null,
+              colorIdx: colorIdx
+            };
+          });
+        } else if (method === 'linked') {
+          plan.dataBlocks.forEach(function (blkIdx, pos) {
+            const nextBlk = pos < plan.dataBlocks.length - 1 ? plan.dataBlocks[pos + 1] : null;
+            state.blocks[blkIdx] = {
+              index: blkIdx,
+              fileId: fileId,
+              fileName: name,
+              isIndex: false,
+              nextBlock: nextBlk,
+              indexEntries: null,
+              colorIdx: colorIdx
+            };
+          });
+        } else {
+          // Indexed
+          state.blocks[plan.indexBlock] = {
+            index: plan.indexBlock,
+            fileId: fileId,
+            fileName: name,
+            isIndex: true,
+            nextBlock: null,
+            indexEntries: plan.dataBlocks.slice(),
+            colorIdx: colorIdx
+          };
+          plan.dataBlocks.forEach(function (blkIdx) {
+            state.blocks[blkIdx] = {
+              index: blkIdx,
+              fileId: fileId,
+              fileName: name,
+              isIndex: false,
+              nextBlock: null,
+              indexEntries: null,
+              colorIdx: colorIdx
+            };
+          });
+        }
+
+        const fileRec = {
+          id: fileId,
+          name: name,
+          size: size,
+          method: method,
+          blocks: plan.dataBlocks.slice(),
+          indexBlock: plan.indexBlock,
+          colorIdx: colorIdx
+        };
+        state.files.push(fileRec);
+        state.highlightedFileId = fileId;
+
+        let summary = '';
+        if (method === 'contiguous') {
+          summary = 'Allocated "' + name + '" (' + size + ' blocks) contiguously at B' + plan.dataBlocks[0] + '..B' + plan.dataBlocks[plan.dataBlocks.length - 1] + '. Bit-vector bits flipped 1 -> 0.';
+        } else if (method === 'linked') {
+          summary = 'Allocated "' + name + '" via Linked chain: ' + plan.dataBlocks.map(function (b) { return 'B' + b; }).join(' -> ') + ' -> NULL.';
+        } else {
+          summary = 'Allocated "' + name + '" via Indexed block B' + plan.indexBlock + ' pointing to [' + plan.dataBlocks.map(function (b) { return 'B' + b; }).join(', ') + '].';
+        }
+        addLog(summary, 'success');
+        setBanner('Allocated', 'File "' + name + '" Stored Successfully', summary, 'success');
+
+        // Suggest next filename
+        el.fileNameInput.value = 'file' + state.nextFileId + '.dat';
+        renderAll();
+      }
+
+      function executeAllocation(stepByStep) {
+        stopAnimation();
+        hideToast();
+
+        const rawName = (el.fileNameInput.value || '').trim();
+        const name = rawName || ('file' + state.nextFileId + '.dat');
+        const size = parseInt(el.fileSizeInput.value, 10);
+
+        if (isNaN(size) || size < 1 || size > state.diskSize) {
+          showToast('Enter a valid file size between 1 and ' + state.diskSize + ' blocks.', 'error');
+          return;
+        }
+        if (state.files.some(function (f) { return f.name.toLowerCase() === name.toLowerCase(); })) {
+          showToast('A file named "' + name + '" already exists. Choose another name.', 'error');
+          return;
+        }
+
+        const plan = findAllocationPlan(size, state.method);
+
+        if (!stepByStep) {
+          if (plan.ok) {
+            commitAllocation(name, size, state.method, plan);
+          } else {
+            addLog('FAILED "' + name + '" (' + size + ' blocks, ' + state.method + '): ' + plan.reason, 'error');
+            setBanner('Allocation Failed', 'Could Not Allocate "' + name + '"', plan.reason, 'error');
+            showToast(plan.reason, 'error');
+            renderAll();
+          }
+          return;
+        }
+
+        // Animated bit-vector scan
+        state.isAnimating = true;
+        let idx = 0;
+        const trace = plan.scanTrace;
+        setBanner('Scanning Bitmap', 'Scanning Bit-Vector for "' + name + '" (' + size + ' blocks)', 'Checking bit-vector from index 0 using ' + state.method + ' allocation...', 'scan');
+
+        state.animTimer = setInterval(function () {
+          if (idx < trace.length) {
+            state.scanningBlockIdx = trace[idx];
+            const blk = state.blocks[trace[idx]];
+            const bitVal = blk.fileId === null ? 1 : 0;
+            setBanner(
+              'Scanning B' + blk.index,
+              'Inspecting Block B' + blk.index + ' (Bit = ' + bitVal + ')',
+              bitVal === 1 ? 'Block B' + blk.index + ' is FREE (bit 1) — eligible for "' + name + '".' : 'Block B' + blk.index + ' is OCCUPIED by "' + blk.fileName + '" (bit 0) — skipping.',
+              'scan'
+            );
+            renderAll();
+            idx++;
+          } else {
+            stopAnimation();
+            if (plan.ok) {
+              commitAllocation(name, size, state.method, plan);
+            } else {
+              addLog('FAILED "' + name + '" (' + size + ' blocks, ' + state.method + '): ' + plan.reason, 'error');
+              setBanner('Allocation Failed', 'Could Not Allocate "' + name + '"', plan.reason, 'error');
+              showToast(plan.reason, 'error');
+              renderAll();
+            }
+          }
+        }, 220);
+      }
+
+      function deleteFile(fileId) {
+        stopAnimation();
+        const fileIdx = state.files.findIndex(function (f) { return f.id === fileId; });
+        if (fileIdx === -1) return;
+        const file = state.files[fileIdx];
+
+        const freed = [];
+        state.blocks.forEach(function (b) {
+          if (b.fileId === fileId) {
+            freed.push('B' + b.index);
+            b.fileId = null;
+            b.fileName = null;
+            b.isIndex = false;
+            b.nextBlock = null;
+            b.indexEntries = null;
+          }
+        });
+
+        state.files.splice(fileIdx, 1);
+        if (state.highlightedFileId === fileId) state.highlightedFileId = null;
+
+        const msg = 'Deleted "' + file.name + '". Freed blocks [' + freed.join(', ') + '] -> Bit-vector bits reset 0 -> 1.';
+        addLog(msg, 'info');
+        setBanner('File Deleted', 'Freed Blocks from "' + file.name + '"', msg, 'info');
+        renderAll();
+      }
+
+      function simulateReadAccess() {
+        stopAnimation();
+        hideToast();
+        const fileId = Number(el.accessFileSelect.value);
+        const offset = parseInt(el.accessOffsetInput.value, 10);
+        const file = state.files.find(function (f) { return f.id === fileId; });
+
+        if (!file) {
+          showToast('Create a file first to test block access.', 'error');
+          return;
+        }
+        if (isNaN(offset) || offset < 0 || offset >= file.blocks.length) {
+          showToast('Logical block offset for "' + file.name + '" must be between 0 and ' + (file.blocks.length - 1) + '.', 'error');
+          return;
+        }
+
+        state.highlightedFileId = file.id;
+        let path = [];
+        let explain = '';
+
+        if (file.method === 'contiguous') {
+          const target = file.blocks[0] + offset;
+          path = [target];
+          explain = 'Direct O(1) access: Start B' + file.blocks[0] + ' + Offset ' + offset + ' = Block B' + target + ' (1 disk read).';
+        } else if (file.method === 'linked') {
+          path = file.blocks.slice(0, offset + 1);
+          explain = 'Sequential O(k) traversal: must follow pointers ' + path.map(function (b) { return 'B' + b; }).join(' -> ') + ' (' + path.length + ' disk reads).';
+        } else {
+          const target = file.blocks[offset];
+          path = [file.indexBlock, target];
+          explain = 'Indexed direct access: read Index Block B' + file.indexBlock + ' -> look up entry[' + offset + '] -> read Data Block B' + target + ' (2 disk reads).';
+        }
+
+        let step = 0;
+        state.isAnimating = true;
+        state.animTimer = setInterval(function () {
+          if (step < path.length) {
+            state.scanningBlockIdx = path[step];
+            setBanner(
+              'Disk Read ' + (step + 1) + '/' + path.length,
+              'Reading "' + file.name + '" Logical Block #' + offset + ' -> Visiting B' + path[step],
+              explain,
+              'scan'
+            );
+            renderAll();
+            step++;
+          } else {
+            stopAnimation();
+            addLog('READ "' + file.name + '"[offset ' + offset + ']: ' + explain, 'success');
+            setBanner('Read Complete', 'Accessed Block B' + path[path.length - 1] + ' in ' + path.length + ' Disk Read(s)', explain, 'success');
+            renderAll();
+          }
+        }, 420);
+      }
+
+      function updateMethodUI() {
+        const buttons = {
+          contiguous: el.methodContiguousBtn,
+          linked: el.methodLinkedBtn,
+          indexed: el.methodIndexedBtn
+        };
+        Object.keys(buttons).forEach(function (k) {
+          if (k === state.method) {
+            buttons[k].className = 'px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-indigo-600 text-white shadow-sm transition';
+          } else {
+            buttons[k].className = 'px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
+          }
+        });
+        const labels = { contiguous: 'Contiguous', linked: 'Linked', indexed: 'Indexed' };
+        el.methodBadge.textContent = labels[state.method];
+        updateSizeHint();
+      }
+
+      function updateSizeHint() {
+        const size = Math.max(1, parseInt(el.fileSizeInput.value, 10) || 1);
+        if (state.method === 'contiguous') {
+          el.extraBlockHint.textContent = 'Needs ' + size + ' side-by-side blocks';
+        } else if (state.method === 'linked') {
+          el.extraBlockHint.textContent = 'Needs any ' + size + ' free blocks';
+        } else {
+          el.extraBlockHint.textContent = 'Needs ' + (size + 1) + ' blocks (1 index + ' + size + ' data)';
+        }
+      }
+
+      function renderLogs() {
+        el.executionLog.innerHTML = '';
+        if (state.logs.length === 0) {
+          el.executionLog.innerHTML = '<div class="text-slate-400">No operations logged yet.</div>';
+          return;
+        }
+        state.logs.forEach(function (item) {
+          const toneClass = item.tone === 'error'
+            ? 'bg-rose-50 border-rose-200 text-rose-800'
+            : item.tone === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-slate-50 border-slate-200 text-slate-700';
+          const div = document.createElement('div');
+          div.className = 'px-3 py-2 rounded-lg border ' + toneClass;
+          div.textContent = '[' + item.time + '] ' + item.text;
+          el.executionLog.appendChild(div);
+        });
+      }
+
+      function renderAll() {
+        // KPIs
+        const total = state.diskSize;
+        const used = state.blocks.filter(function (b) { return b.fileId !== null; }).length;
+        const free = total - used;
+        const idxCount = state.blocks.filter(function (b) { return b.isIndex; }).length;
+        const utilPct = total > 0 ? ((used / total) * 100).toFixed(1) : '0.0';
+
+        el.kpiTotalBlocks.textContent = String(total);
+        el.kpiUsedBlocks.textContent = String(used);
+        el.kpiUtilPct.textContent = utilPct + '% utilized';
+        el.kpiFreeBlocks.textContent = String(free);
+        el.kpiMaxContig.textContent = 'Max contiguous: ' + getMaxContiguousFree();
+        el.kpiIndexBlocks.textContent = String(idxCount);
+
+        // Bit-Vector
+        const bits = getBitVector();
+        el.bitmapString.textContent = bits.join('');
+        el.bitVectorGrid.innerHTML = '';
+        bits.forEach(function (bit, i) {
+          const isScan = state.scanningBlockIdx === i;
+          const cell = document.createElement('div');
+          cell.className = 'bit-cell rounded-md border px-1.5 py-1 text-center font-mono-code ' +
+            (bit === 1 ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-slate-800 border-slate-700 text-white') +
+            (isScan ? ' bit-scan' : '');
+          cell.innerHTML =
+            '<div class="text-[9px] opacity-70">B' + i + '</div>' +
+            '<div class="text-xs font-bold">' + bit + '</div>';
+          el.bitVectorGrid.appendChild(cell);
+        });
+
+        // Disk Blocks Grid
+        el.diskBlocksGrid.innerHTML = '';
+        state.blocks.forEach(function (blk) {
+          const isScan = state.scanningBlockIdx === blk.index;
+          const isHighlight = state.highlightedFileId !== null && blk.fileId === state.highlightedFileId;
+          const card = document.createElement('div');
+
+          if (blk.fileId === null) {
+            card.className = 'disk-block rounded-lg border border-dashed border-slate-300 bg-slate-50 p-2 min-h-[78px] flex flex-col justify-between' +
+              (isScan ? ' scan-active bg-amber-50' : '');
+            card.innerHTML =
+              '<div class="flex items-center justify-between">' +
+                '<span class="font-mono-code text-[10px] font-bold text-slate-500">B' + blk.index + '</span>' +
+                '<span class="font-mono-code text-[10px] font-bold text-emerald-600">1</span>' +
+              '</div>' +
+              '<div class="text-center text-[11px] font-medium text-slate-400">FREE</div>' +
+              '<div class="text-[9px] text-center text-slate-400">&nbsp;</div>';
+          } else {
+            const pal = FILE_PALETTE[blk.colorIdx % FILE_PALETTE.length];
+            const bgColor = blk.isIndex ? '#d97706' : pal.bg;
+            card.style.backgroundColor = bgColor;
+            card.style.borderColor = blk.isIndex ? '#b45309' : pal.border;
+            card.className = 'disk-block rounded-lg border p-2 min-h-[78px] flex flex-col justify-between text-white cursor-pointer' +
+              (isScan ? ' scan-active' : '') +
+              (isHighlight ? ' file-highlight' : '');
+
+            let footerHtml = '<div class="text-[10px] font-mono-code opacity-85 truncate">Data</div>';
+            if (blk.isIndex) {
+              footerHtml = '<div class="text-[9px] font-mono-code bg-black/25 rounded px-1 py-0.5 truncate" title="Index entries: ' + blk.indexEntries.join(', ') + '">IDX: [' + blk.indexEntries.join(',') + ']</div>';
+            } else if (blk.nextBlock !== null) {
+              footerHtml = '<div class="text-[10px] font-mono-code bg-black/20 rounded px-1 text-center">&rarr; B' + blk.nextBlock + '</div>';
+            } else {
+              const parentFile = state.files.find(function (f) { return f.id === blk.fileId; });
+              if (parentFile && parentFile.method === 'linked') {
+                footerHtml = '<div class="text-[10px] font-mono-code bg-black/20 rounded px-1 text-center">&rarr; NULL</div>';
+              }
+            }
+
+            card.innerHTML =
+              '<div class="flex items-center justify-between">' +
+                '<span class="font-mono-code text-[10px] font-bold bg-black/20 px-1 rounded">B' + blk.index + '</span>' +
+                '<span class="font-mono-code text-[10px] opacity-80">0</span>' +
+              '</div>' +
+              '<div class="text-xs font-bold truncate my-0.5" title="' + blk.fileName + '">' + blk.fileName + '</div>' +
+              footerHtml;
+
+            card.addEventListener('click', function () {
+              state.highlightedFileId = state.highlightedFileId === blk.fileId ? null : blk.fileId;
+              renderAll();
+            });
+          }
+
+          el.diskBlocksGrid.appendChild(card);
+        });
+
+        // Directory List & Access Select
+        el.fileCountBadge.textContent = state.files.length + (state.files.length === 1 ? ' file' : ' files');
+        el.directoryList.innerHTML = '';
+        el.accessFileSelect.innerHTML = '';
+
+        if (state.files.length === 0) {
+          el.directoryList.innerHTML = '<div class="p-4 text-xs text-slate-400 text-center">No files on disk. Create a file above to see directory entries.</div>';
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = 'No files';
+          el.accessFileSelect.appendChild(opt);
+        } else {
+          state.files.forEach(function (file) {
+            const pal = FILE_PALETTE[file.colorIdx % FILE_PALETTE.length];
+            const isSel = state.highlightedFileId === file.id;
+
+            const opt = document.createElement('option');
+            opt.value = String(file.id);
+            opt.textContent = file.name + ' (' + file.blocks.length + ' blk)';
+            el.accessFileSelect.appendChild(opt);
+
+            let metaLine = '';
+            if (file.method === 'contiguous') {
+              metaLine = 'Start: B' + file.blocks[0] + ' | Length: ' + file.blocks.length;
+            } else if (file.method === 'linked') {
+              metaLine = 'Start: B' + file.blocks[0] + ' | End: B' + file.blocks[file.blocks.length - 1];
+            } else {
+              metaLine = 'Index Block: B' + file.indexBlock + ' -> [' + file.blocks.join(', ') + ']';
+            }
+
+            const row = document.createElement('div');
+            row.className = 'p-3 flex items-center justify-between gap-2 cursor-pointer transition ' + (isSel ? 'bg-indigo-50/80' : 'hover:bg-slate-50');
+            row.innerHTML =
+              '<div class="min-w-0">' +
+                '<div class="flex items-center gap-2">' +
+                  '<span class="w-2.5 h-2.5 rounded-full shrink-0 ' + pal.chip + '"></span>' +
+                  '<span class="font-mono-code text-xs font-bold text-slate-900 truncate">' + file.name + '</span>' +
+                  '<span class="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">' + file.method + '</span>' +
+                '</div>' +
+                '<div class="font-mono-code text-[11px] text-slate-500 mt-1 truncate">' + metaLine + '</div>' +
+              '</div>' +
+              '<button type="button" data-del-file="' + file.id + '" class="del-file-btn px-2 py-1 rounded-md text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-rose-200 shrink-0 transition">Delete</button>';
+
+            row.addEventListener('click', function (e) {
+              if (e.target.closest('.del-file-btn')) return;
+              state.highlightedFileId = state.highlightedFileId === file.id ? null : file.id;
+              renderAll();
+            });
+
+            row.querySelector('.del-file-btn').addEventListener('click', function () {
+              deleteFile(file.id);
+            });
+
+            el.directoryList.appendChild(row);
+          });
+        }
+      }
+
+      function loadStarterDemo() {
+        initEmptyDisk(Number(el.diskSizeSelect.value) || 24);
+        state.logs = [];
+        const samples = [
+          { name: 'kernel.bin', size: 4 },
+          { name: 'notes.pdf', size: 3 },
+          { name: 'data.csv', size: 5 }
+        ];
+        samples.forEach(function (s) {
+          const plan = findAllocationPlan(s.size, state.method);
+          if (plan.ok) commitAllocation(s.name, s.size, state.method, plan);
+        });
+        state.highlightedFileId = null;
+        el.fileNameInput.value = 'video.mp4';
+        el.fileSizeInput.value = '4';
+        setBanner('Starter Disk Ready', 'Loaded 3 sample files using ' + state.method.toUpperCase() + ' allocation', 'Try deleting "notes.pdf" to free blocks in the middle, or switch methods to compare.', 'info');
+        renderAll();
+      }
+
+      function loadFragmentationDemo() {
+        el.diskSizeSelect.value = '24';
+        initEmptyDisk(24);
+        state.logs = [];
+        // Fill disk with alternating files in contiguous mode, then delete alternating ones
+        const tempMethod = state.method;
+        state.method = 'contiguous';
+        updateMethodUI();
+
+        const setup = [
+          { name: 'sys.img', size: 4 },
+          { name: 'temp1.log', size: 4 },
+          { name: 'db.idx', size: 4 },
+          { name: 'temp2.log', size: 4 },
+          { name: 'config.yml', size: 4 }
+        ];
+        setup.forEach(function (s) {
+          const plan = findAllocationPlan(s.size, 'contiguous');
+          if (plan.ok) commitAllocation(s.name, s.size, 'contiguous', plan);
+        });
+        // Delete temp1.log (blocks 4..7) and temp2.log (blocks 12..15) -> 12 total free blocks, max contiguous = 4
+        const t1 = state.files.find(function (f) { return f.name === 'temp1.log'; });
+        const t2 = state.files.find(function (f) { return f.name === 'temp2.log'; });
+        if (t1) deleteFile(t1.id);
+        if (t2) deleteFile(t2.id);
+
+        el.fileNameInput.value = 'bigfile.zip';
+        el.fileSizeInput.value = '6';
+        state.method = tempMethod === 'contiguous' ? 'contiguous' : 'contiguous';
+        updateMethodUI();
+        setBanner(
+          'Fragmentation Demo',
+          '12 Free Blocks Exist, But Largest Contiguous Hole Is Only 4!',
+          'Click "Step-by-Step" to allocate bigfile.zip (6 blocks) in Contiguous mode (it will FAIL due to external fragmentation), then switch to Linked or Indexed and watch it SUCCEED!',
+          'scan'
+        );
+        renderAll();
+      }
+
+      // Wire events
+      el.statusToastClose.addEventListener('click', hideToast);
+      el.toggleIntroBtn.addEventListener('click', function () {
+        state.introVisible = !state.introVisible;
+        el.introBody.classList.toggle('hidden', !state.introVisible);
+        el.toggleIntroBtn.textContent = state.introVisible ? 'Hide Details' : 'Show Details';
+      });
+
+      el.methodContiguousBtn.addEventListener('click', function () { state.method = 'contiguous'; updateMethodUI(); });
+      el.methodLinkedBtn.addEventListener('click', function () { state.method = 'linked'; updateMethodUI(); });
+      el.methodIndexedBtn.addEventListener('click', function () { state.method = 'indexed'; updateMethodUI(); });
+
+      el.fileSizeInput.addEventListener('input', updateSizeHint);
+      el.animateAllocateBtn.addEventListener('click', function () { executeAllocation(true); });
+      el.instantAllocateBtn.addEventListener('click', function () { executeAllocation(false); });
+      el.simulateAccessBtn.addEventListener('click', simulateReadAccess);
+
+      el.diskSizeSelect.addEventListener('change', function () {
+        loadStarterDemo();
+      });
+
+      el.presetClassicBtn.addEventListener('click', loadStarterDemo);
+      el.presetFragBtn.addEventListener('click', loadFragmentationDemo);
+      el.clearDiskBtn.addEventListener('click', function () {
+        initEmptyDisk(Number(el.diskSizeSelect.value) || 24);
+        state.logs = [];
+        addLog('Disk cleared. All ' + state.diskSize + ' bits reset to 1 (Free).', 'info');
+        setBanner('Disk Cleared', 'All Blocks Free', 'Create new files or load a preset demo above.', 'info');
+        renderAll();
+      });
+      el.clearLogBtn.addEventListener('click', function () {
+        state.logs = [];
+        renderLogs();
+      });
+
+      // Boot
+      updateMethodUI();
+      loadStarterDemo();
+    })();
+  </script>
+</body>
+</html>
